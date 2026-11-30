@@ -12,21 +12,13 @@ from discord import app_commands
 from discord.ext import commands
 from dotenv import load_dotenv
 
-
-# =====================================
-# 기본 설정
-# =====================================
-
 if sys.version_info < (3, 10):
     raise RuntimeError("Python 3.10 이상이 필요합니다.")
 
-load_dotenv(override=True)  # 터미널에 남은 옛 환경변수보다 .env를 우선
+load_dotenv(override=True) 
 
-# 주의: OPENAI_API_KEY를 읽기 위해 load_dotenv() 이후에 import해야 합니다.
-# (이 import 시점에 SDXL 모델과 LoRA가 로드되어 시간이 걸립니다.)
-from younique import MakeImage  # noqa: E402
+from younique import MakeImage  
 
-# .env 파일에 DISCORD_TOKEN=... 형태로 저장하세요.
 TOKEN = os.getenv("DISCORD_TOKEN")
 GUILD_ID = os.getenv("DISCORD_GUILD_ID")
 
@@ -43,16 +35,10 @@ ALLOWED_MIME_TYPES = {
     "image/gif",
 }
 
-# 동시에 실행할 수 있는 이미지 생성 작업 수
 generation_semaphore = asyncio.Semaphore(2)
 
 logging.basicConfig(level=logging.INFO)
 logger = logging.getLogger("YOUnique")
-
-
-# =====================================
-# 봇 초기화 및 명령어 동기화
-# =====================================
 
 class YouniqueBot(commands.Bot):
     async def setup_hook(self):
@@ -90,11 +76,6 @@ async def on_app_command_error(
 
     logger.exception("명령어 처리 중 오류", exc_info=error)
 
-
-# =====================================
-# URL 검사 및 다운로드
-# =====================================
-
 def is_valid_image_url(url: str) -> bool:
     try:
         parsed = urlsplit(url.strip())
@@ -131,11 +112,9 @@ async def make(
     user_request: str | None = None,
 ):
 
-    # 입력 정리
     image_url = image_url.strip() if image_url else None
     user_request = user_request.strip() if user_request else None
 
-    # 이미지 입력 확인
     if photo is None and image_url is None:
         await interaction.response.send_message(
             "사진 파일 또는 이미지 URL을 입력해 주세요.",
@@ -158,7 +137,6 @@ async def make(
         )
         return
 
-    # 요청사항 길이 검사
     if user_request and len(user_request) > MAX_REQUEST_LENGTH:
         await interaction.response.send_message(
             f"추가 요청은 {MAX_REQUEST_LENGTH}자 이하로 작성해 주세요.",
@@ -166,7 +144,6 @@ async def make(
         )
         return
 
-    # 첨부 이미지 검사 (확장자와 MIME 타입 모두 통과해야 함)
     if photo:
         extension = Path(photo.filename).suffix.lower()
         mime_type = (photo.content_type or "").split(";")[0].strip().lower()
@@ -188,17 +165,13 @@ async def make(
             )
             return
 
-    # =================================
-    # 대기 임베드 출력
-    # =================================
-
     waiting_embed = discord.Embed(
         title="✨ YOUnique",
         description=(
             ("이미지와 요청사항을 접수했어요!\n\n" if user_request
              else "이미지를 접수했어요!\n\n")
             + "캐릭터 이미지를 생성하고 있습니다.\n"
-            "이미지가 출력될 때까지 기다려 주세요."
+            "완료되면 이 채널에서 멘션으로 알려드릴게요."
         ),
         color=0x303030
     )
@@ -225,83 +198,45 @@ async def make(
         allowed_mentions=discord.AllowedMentions.none()
     )
 
-    # =================================
-    # 이미지 생성 처리
-    # =================================
+    filename = "younique_character.png"
+    mention_rule = discord.AllowedMentions(users=[interaction.user])
 
     try:
         async with generation_semaphore:
-
-            # MakeImage는 이미지 URL을 받습니다.
-            # 첨부 사진은 디스코드 CDN URL(photo.url)을 그대로 사용합니다.
             target_url = photo.url if photo else image_url
 
-            # 무거운 생성 작업은 별도 스레드에서 실행 (PIL.Image 반환)
             result_image = await asyncio.to_thread(
-                MakeImage,
-                target_url,
-                user_request or "",
+                MakeImage, target_url, user_request or ""
             )
 
-            # PIL 이미지를 PNG 바이트로 변환
             buffer = io.BytesIO()
             result_image.save(buffer, format="PNG")
-            result = buffer.getvalue()
+            buffer.seek(0)
 
-            if not result:
-                raise ValueError("생성된 이미지 데이터가 올바르지 않습니다.")
+        result_embed = discord.Embed(
+            title="✨ 캐릭터 생성 완료!",
+            description="당신만의 캐릭터가 완성되었습니다.",
+            color=0x303030
+        )
+        result_embed.set_image(url=f"attachment://{filename}")
+        result_embed.set_footer(
+            text="YOUnique · Your appearance, Your imagination"
+        )
 
-            # =================================
-            # 결과 이미지 출력
-            # =================================
-
-            filename = "younique_character.png"
-
-            result_file = discord.File(
-                io.BytesIO(result),
-                filename=filename
-            )
-
-            result_embed = discord.Embed(
-                title="✨ 캐릭터 생성 완료!",
-                description="당신만의 캐릭터가 완성되었습니다.",
-                color=0x303030
-            )
-
-            result_embed.set_image(
-                url=f"attachment://{filename}"
-            )
-
-            result_embed.set_footer(
-                text="YOUnique · Your appearance, Your imagination"
-            )
-
-            await interaction.edit_original_response(
-                embed=result_embed,
-                attachments=[result_file]
-            )
+        await interaction.channel.send(
+            content=interaction.user.mention,
+            embed=result_embed,
+            file=discord.File(buffer, filename=filename),
+            allowed_mentions=mention_rule,
+        )
 
     except Exception:
         logger.exception("캐릭터 생성 중 오류 발생")
-
-        error_embed = discord.Embed(
-            title="생성 실패",
-            description=(
-                "캐릭터 생성 중 문제가 발생했습니다.\n"
-                "잠시 후 다시 시도해 주세요."
-            ),
-            color=0xD9534F
+        await interaction.channel.send(
+            f"{interaction.user.mention} 캐릭터 생성 중 문제가 발생했습니다. "
+            "잠시 후 다시 시도해 주세요.",
+            allowed_mentions=mention_rule,
         )
-
-        await interaction.edit_original_response(
-            embed=error_embed,
-            attachments=[]
-        )
-
-
-# =====================================
-# 봇 실행
-# =====================================
 
 if __name__ == "__main__":
     if not TOKEN:
